@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException
@@ -9,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from backend.fragrelay import auth
 from backend.fragrelay.airperf import sampler
-from backend.fragrelay.burst import bitmap, fragment
+from backend.fragrelay.burst import bitmap, fragment, receipts, window, wrap_drill
 from backend.fragrelay.coldfrag import store as cold_store
 from backend.fragrelay.mesh import sessions as mesh_sessions
 from backend.fragrelay.console_catalog import build_home_snapshot, describe_session_state
@@ -31,6 +32,10 @@ class BurstIngestBody(BaseModel):
     checksum_hex: str
     gateway_code: str
     version_tag: str
+
+
+class WrapDrillBody(BaseModel):
+    mode: str = "compact"
 
 
 class ColdStoreBody(BaseModel):
@@ -92,6 +97,39 @@ def burst_ingest(body: BurstIngestBody, authorization: str | None = Header(defau
     auth.require_mesh_operator(_token(authorization))
     try:
         return fragment.burst_feed_from_json(body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except sqlite3.IntegrityError as exc:
+        # Concurrency safety net: the per-session lock + UNIQUE constraints
+        # normally serialize races; a lost race is reported as a conflict
+        # rather than crashing the worker.
+        raise HTTPException(status_code=409, detail=f"并发争用冲突，已按幂等约束拒绝: {exc}") from exc
+
+
+@router.get("/burst/receipts")
+def burst_receipts(
+    limit: int = 50,
+    session_key: str | None = None,
+    authorization: str | None = Header(default=None),
+) -> list[dict[str, Any]]:
+    auth.require_mesh_operator(_token(authorization))
+    return receipts.list_receipts(limit=min(max(limit, 1), 200), session_key=session_key)
+
+
+@router.get("/burst/window/{session_key}")
+def burst_window(session_key: str, authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    auth.require_mesh_operator(_token(authorization))
+    snap = window.state_snapshot_by_key(session_key)
+    if not snap.get("found"):
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return snap
+
+
+@router.post("/burst/wrap-drill")
+def burst_wrap_drill(body: WrapDrillBody, authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    auth.require_mesh_operator(_token(authorization))
+    try:
+        return wrap_drill.run_drill(body.mode)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

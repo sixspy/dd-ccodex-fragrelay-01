@@ -151,6 +151,42 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
     );
     """,
     """
+    CREATE TABLE IF NOT EXISTS reassembly_windows (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id INTEGER NOT NULL UNIQUE REFERENCES burst_sessions(id),
+        modulus INTEGER NOT NULL,
+        anchor_cycle INTEGER NOT NULL DEFAULT 0,
+        anchor_seq INTEGER NOT NULL DEFAULT 0,
+        window_left INTEGER NOT NULL DEFAULT 0,
+        high_wire INTEGER,
+        wrap_turns INTEGER NOT NULL DEFAULT 0,
+        last_wrap_seq INTEGER,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS ingest_receipts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        receipt_no TEXT NOT NULL UNIQUE,
+        session_key TEXT NOT NULL,
+        session_id INTEGER,
+        seq_no INTEGER NOT NULL,
+        total INTEGER,
+        gateway_code TEXT NOT NULL,
+        version_tag TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        decision TEXT,
+        wrap_detected INTEGER NOT NULL DEFAULT 0,
+        wrap_modulus INTEGER,
+        window_left_before INTEGER,
+        window_left_after INTEGER,
+        formal_count_before INTEGER,
+        formal_count_after INTEGER,
+        detail_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    """,
+    """
     CREATE INDEX IF NOT EXISTS idx_frag_session ON fragment_ingress(session_id);
     """,
     """
@@ -161,6 +197,15 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
     """,
     """
     CREATE INDEX IF NOT EXISTS idx_cold_session ON cold_fragments(session_key);
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_window_session ON reassembly_windows(session_id);
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_receipts_session ON ingest_receipts(session_key);
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_receipts_outcome ON ingest_receipts(outcome);
     """,
 )
 
@@ -178,10 +223,16 @@ def db_path() -> Path:
 
 
 def connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(str(db_path()), check_same_thread=False)
+    conn = sqlite3.connect(str(db_path()), check_same_thread=False, timeout=15.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
+    # WAL + NORMAL is the recommended durability/throughput setting: commits
+    # do not fsync on every transaction (WAL frames are still crash-safe; only
+    # an OS power loss could lose the last transaction). Keeps burst latency
+    # and memory spikes inside the stress budget.
+    conn.execute("PRAGMA synchronous = NORMAL")
+    conn.execute("PRAGMA busy_timeout = 8000")
     return conn
 
 

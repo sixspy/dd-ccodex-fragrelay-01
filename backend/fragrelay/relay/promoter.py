@@ -62,7 +62,7 @@ def try_promote_session(conn: sqlite3.Connection, session_id: int) -> dict[str, 
     return db.row_to_dict(row)
 
 
-def list_formal_messages(limit: int = 50) -> list[dict[str, Any]]:
+def list_formal_messages(limit: int = 200) -> list[dict[str, Any]]:
     with db.transaction() as conn:
         rows = db.fetch_all(
             conn,
